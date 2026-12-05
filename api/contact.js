@@ -1,7 +1,15 @@
-/* Timeout del CRM. 8s porque el proyecto corre con tráfico bajo y el
-   arranque en frío es lo normal: con menos, [CRM-ERROR] marcaría leads
-   que sí entraron y la marca dejaría de ser señal. */
-const CRM_TIMEOUT_MS = 8000;
+import { randomUUID } from 'node:crypto';
+import { waitUntil } from '@vercel/functions';
+
+/* Timeout del CRM por intento. Con trafico bajo el arranque en frio del
+   CRM es lo normal y con 8 s se cortaba a media alta. Ya no lo espera el
+   navegador (corre en segundo plano con waitUntil), asi que se le da
+   margen. Peor caso: 25 s + 2 s + 25 s = 52 s, dentro de maxDuration: 60
+   (vercel.json). */
+const CRM_TIMEOUT_MS = 25000;
+
+/* Espera antes del unico reintento. */
+const CRM_REINTENTO_MS = 2000;
 
 /* Mapeo rígido flujo → variable de entorno. Sin fallback entre flujos:
    si falta la que toca, ese lead no se manda al CRM. */
@@ -359,16 +367,18 @@ function buildEmailHtml(flow, body, crm, attr) {
 </html>`;
 }
 
-/* Aislado: nunca lanza. Devuelve { ok, reason } para que el asunto del
-   correo pueda marcar el lead que no entro a la plataforma. */
-async function sendToCrm(flow, payload) {
+/* Aislado: nunca lanza. Un solo intento. Devuelve { ok, reason, retryable }:
+   retryable solo en timeout, error de red o 5xx, que son los fallos que un
+   segundo intento puede resolver (p. ej. arranque en frio). Un 4xx o una
+   variable faltante van a fallar igual la segunda vez. */
+async function sendToCrm(flow, payload, idempotencyKey) {
   const envName = CRM_ENV_BY_FLOW[flow];
   const url = process.env[envName];
 
   if (!url) {
     const reason = `falta ${envName}`;
     console.error(`[contact] CRM omitido (${flow}): ${reason}`);
-    return { ok: false, reason };
+    return { ok: false, reason, retryable: false };
   }
 
   /* Si falta el secreto se manda igual y el CRM contesta 401: ese 401
@@ -376,7 +386,12 @@ async function sendToCrm(flow, payload) {
      ocurre no deja rastro de ningun lado. */
   const secretEnvName = CRM_SECRET_ENV_BY_FLOW[flow];
   const secret = process.env[secretEnvName];
-  const headers = { 'Content-Type': 'application/json' };
+  /* La misma clave en los dos intentos: si el primero si llego al CRM y
+     solo se perdio la respuesta, el reintento no duplica el lead. */
+  const headers = {
+    'Content-Type': 'application/json',
+    'Idempotency-Key': idempotencyKey
+  };
   if (secret) {
     headers.Authorization = `Bearer ${secret}`;
   } else {
@@ -394,17 +409,47 @@ async function sendToCrm(flow, payload) {
     if (!response.ok) {
       const reason = `HTTP ${response.status}`;
       console.error(`[contact] CRM fallo (${flow}): ${reason}`);
-      return { ok: false, reason };
+      return { ok: false, reason, retryable: response.status >= 500 };
     }
 
-    return { ok: true, reason: null };
+    return { ok: true, reason: null, retryable: false };
   } catch (err) {
     const reason = err && err.name === 'TimeoutError'
       ? `timeout tras ${CRM_TIMEOUT_MS} ms`
       : `error de red: ${err && err.message ? err.message : 'desconocido'}`;
     console.error(`[contact] CRM fallo (${flow}): ${reason}`);
-    return { ok: false, reason };
+    return { ok: false, reason, retryable: true };
   }
+}
+
+/* Nunca lanza. Un intento y, si el fallo es recuperable, un reintento a los
+   2 s con la misma Idempotency-Key. El reason resume cada intento para el
+   "Motivo" del correo [CRM-ERROR]. */
+async function sendToCrmConReintento(flow, payload) {
+  const idempotencyKey = randomUUID();
+
+  const primero = await sendToCrm(flow, payload, idempotencyKey);
+  if (primero.ok) return primero;
+
+  if (!primero.retryable) {
+    return {
+      ok: false,
+      reason: `intento 1: ${primero.reason}; sin reintento (error no recuperable)`
+    };
+  }
+
+  await new Promise(resolve => setTimeout(resolve, CRM_REINTENTO_MS));
+
+  const segundo = await sendToCrm(flow, payload, idempotencyKey);
+  if (segundo.ok) {
+    console.warn(`[contact] CRM ok en el reintento (${flow}); intento 1: ${primero.reason}`);
+    return segundo;
+  }
+
+  return {
+    ok: false,
+    reason: `intento 1: ${primero.reason}; intento 2: ${segundo.reason}`
+  };
 }
 
 /* Destinatarios del correo del lead. */
@@ -528,27 +573,20 @@ export default async function handler(req, res) {
   const crmSinDeterminar = { ok: true, reason: null };
   const html = buildEmailHtml(flow, req.body, crmSinDeterminar, attr);
 
-  /* Los dos arrancan aqui, antes de esperar a ninguno. */
-  const tareaCrm = sendToCrm(flow, payloadCrm);
-  const tareaCorreo = enviarCorreo(CORREO_LEADS, subject, html);
+  /* El CRM (con su reintento) y, si falla del todo, la alerta corren en
+     segundo plano. waitUntil mantiene viva la funcion hasta que terminen
+     (hasta maxDuration) aunque la respuesta ya se haya enviado: sin el, el
+     runtime puede congelar la instancia y matar la peticion a medio vuelo.
+     Arranca aqui, a la par del correo, antes de esperar a ninguno. */
+  const tareaCrm = (async function () {
+    let crm;
+    try {
+      crm = await sendToCrmConReintento(flow, payloadCrm);
+    } catch (err) {
+      crm = { ok: false, reason: 'excepcion inesperada en sendToCrmConReintento' };
+    }
+    if (crm.ok) return;
 
-  const correo = await tareaCorreo;
-  if (correo.ok) {
-    res.status(200).json({ success: true });
-  } else {
-    console.error(`[contact] correo fallo (${flow}): ${correo.reason}`);
-    res.status(500).json({ error: 'Error enviando email' });
-  }
-
-  /* La respuesta ya viajo al navegador, pero la funcion sigue viva hasta que
-     esto termine: si se retornara aqui, el runtime podria congelar la
-     instancia y matar la peticion al CRM a medio vuelo. */
-  const [resultadoCrm] = await Promise.allSettled([tareaCrm]);
-  const crm = resultadoCrm.status === 'fulfilled'
-    ? resultadoCrm.value
-    : { ok: false, reason: 'excepcion inesperada en sendToCrm' };
-
-  if (!crm.ok) {
     const alerta = await enviarCorreo(
       CORREO_ALERTAS,
       `[CRM-ERROR] Lead no entró a la plataforma: ${nombre || 'sin nombre'}`,
@@ -557,5 +595,14 @@ export default async function handler(req, res) {
     if (!alerta.ok) {
       console.error(`[contact] tampoco salio la alerta de CRM (${flow}): ${alerta.reason}`);
     }
+  })();
+  waitUntil(tareaCrm);
+
+  /* El navegador solo espera al correo del lead. */
+  const correo = await enviarCorreo(CORREO_LEADS, subject, html);
+  if (correo.ok) {
+    return res.status(200).json({ success: true });
   }
+  console.error(`[contact] correo fallo (${flow}): ${correo.reason}`);
+  return res.status(500).json({ error: 'Error enviando email' });
 }
