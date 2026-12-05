@@ -513,9 +513,14 @@ export default async function handler(req, res) {
     .map(v => (v === undefined || v === null ? '' : String(v).trim()))
     .filter(Boolean)
     .join(' / ');
-  const subject = quien
+  const subjectBase = quien
     ? `${SUBJECT_BY_FLOW[flow]}: ${quien}`
     : SUBJECT_BY_FLOW[flow];
+  /* El front marca asi el envio que llego con el honeypot lleno: se manda
+     igual, a los mismos destinatarios, para revisarlo a mano. */
+  const subject = req.body.posible_bot === true
+    ? `[Posible bot] ${subjectBase}`
+    : subjectBase;
 
   /* El correo ya no espera al CRM: en frio ese arranque costaba varios
      segundos de espera visible. Como no puede saber el resultado, no lleva

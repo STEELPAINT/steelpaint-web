@@ -777,13 +777,12 @@
       gateForm.addEventListener('submit', function (e) {
         e.preventDefault();
 
-        /* Honeypot: bot. Se simula el exito y no se envia nada. */
+        /* Honeypot con valor: posible bot. El lead se envia igual (mas
+           abajo) marcado con posible_bot, sin evento ni desbloqueo de la
+           calculadora: guardar sp_lead haria que la cotizacion formal
+           saliera despues sin la marca. */
         var gateHp = document.getElementById('g-sp-website');
-        if (gateHp && gateHp.value.trim() !== '') {
-          if (gateWrap) gateWrap.style.display = 'none';
-          if (calcWrap) calcWrap.style.display = 'block';
-          return;
-        }
+        var posibleBot = !!(gateHp && gateHp.value.trim() !== '');
 
         /* Un boton deshabilitado no frena el submit por Enter desde un
            campo de texto: sin esta guarda, ahi se cuela el segundo envio. */
@@ -826,24 +825,31 @@
           ts:       new Date().toISOString()
         };
 
+        var gatePayload = {
+          nombre:   lead.nombre,
+          empresa:  lead.empresa,
+          telefono: lead.telefono,
+          email:    lead.email,
+          comms:    lead.comms,
+          gclid:    localStorage.getItem('sp_gclid') || '',
+          flow:     'calculadora',
+          attribution: window.SP_getAttribution
+            ? window.SP_getAttribution()
+            : { first: null, last: null }
+        };
+        if (posibleBot) gatePayload.posible_bot = true;
+
         fetch('/api/contact', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            nombre:   lead.nombre,
-            empresa:  lead.empresa,
-            telefono: lead.telefono,
-            email:    lead.email,
-            comms:    lead.comms,
-            gclid:    localStorage.getItem('sp_gclid') || '',
-            flow:     'calculadora',
-            attribution: window.SP_getAttribution
-              ? window.SP_getAttribution()
-              : { first: null, last: null }
-          })
+          body: JSON.stringify(gatePayload)
         })
           .then(function (res) {
             if (!res.ok) throw new Error('Request failed');
+            if (posibleBot) {
+              mostrarExitoEnForm(gateForm, '¡Datos recibidos!', 'Gracias, te contactaremos pronto.');
+              return;
+            }
             localStorage.setItem('sp_lead', JSON.stringify(lead));
             window.dataLayer = window.dataLayer || [];
             dataLayer.push({ event: 'gate_form_success' });
@@ -1108,6 +1114,41 @@
     });
   }
 
+  /* ── EXITO DENTRO DEL FORMULARIO (POSIBLE BOT) ─────────────── */
+  /* Cuando el honeypot trae valor el lead se envia igual, marcado como
+     posible bot, pero no se redirige a gracias.html ni se dispara evento:
+     esa pagina y esos eventos son las conversiones de Ads. El aviso se
+     pinta en el mismo formulario, ocultando sus campos. */
+  function mostrarExitoEnForm(form, titulo, texto) {
+    if (!form) return;
+    Array.prototype.forEach.call(form.children, function (hijo) {
+      if (hijo.classList.contains('form-success')) return;
+      hijo.setAttribute('data-oculto-exito', '');
+      hijo.hidden = true;
+    });
+    var aviso = form.querySelector('.form-success');
+    if (!aviso) {
+      aviso = document.createElement('div');
+      aviso.className = 'form-success';
+      aviso.setAttribute('role', 'status');
+      aviso.innerHTML = '<i class="fa-solid fa-circle-check"></i><h3></h3><p></p>';
+      form.appendChild(aviso);
+    }
+    aviso.querySelector('h3').textContent = titulo;
+    aviso.querySelector('p').textContent = texto;
+    aviso.classList.add('show');
+  }
+
+  function quitarExitoEnForm(form) {
+    if (!form) return;
+    var aviso = form.querySelector('.form-success');
+    if (aviso) aviso.parentNode.removeChild(aviso);
+    form.querySelectorAll('[data-oculto-exito]').forEach(function (el) {
+      el.removeAttribute('data-oculto-exito');
+      el.hidden = false;
+    });
+  }
+
   /* ── CONTACT FORM ──────────────────────────────────────────── */
   function initContactForm() {
     var form = document.getElementById('contact-form');
@@ -1115,12 +1156,10 @@
     form.addEventListener('submit', function (e) {
       e.preventDefault();
 
-      /* Honeypot: bot. Se simula el exito y no se envia nada. */
+      /* Honeypot con valor: posible bot. El lead se envia igual (mas
+         abajo) marcado con posible_bot, sin gracias.html ni evento. */
       var hp = document.getElementById('c-sp-website');
-      if (hp && hp.value.trim() !== '') {
-        window.location.href = 'gracias.html';
-        return;
-      }
+      var posibleBot = !!(hp && hp.value.trim() !== '');
 
       /* Ver la nota del gate: el Enter en un campo de texto vuelve a
          enviar aunque el boton este deshabilitado. */
@@ -1171,6 +1210,7 @@
           ? window.SP_getAttribution()
           : { first: null, last: null }
       };
+      if (posibleBot) payload.posible_bot = true;
 
       fetch('/api/contact', {
         method: 'POST',
@@ -1179,6 +1219,10 @@
       })
         .then(function (res) {
           if (!res.ok) throw new Error('Request failed');
+          if (posibleBot) {
+            mostrarExitoEnForm(form, '¡Mensaje enviado!', 'Gracias, te contactaremos pronto.');
+            return;
+          }
           window.location.href = 'gracias.html';
         })
         .catch(function () {
@@ -1298,6 +1342,7 @@
        formulario: el combobox guarda el pais en un dataset y un reset()
        dejaria el texto y el codigo diciendo cosas distintas. */
     function reiniciar() {
+      quitarExitoEnForm(form);
       if (paso1) paso1.hidden = false;
       if (paso2) paso2.hidden = true;
       if (errEl) errEl.style.display = 'none';
@@ -1348,6 +1393,26 @@
       var btn = form.querySelector('[type="submit"]');
       btn.disabled = true;
 
+      /* Honeypot con valor: posible bot. El registro se envia igual marcado
+         con posible_bot, pero sin abrir wa.me, sin evento y sin paso 2. El
+         sp_website va vacio a proposito: el backend descarta en silencio
+         todo envio que lo traiga lleno, y este si debe llegar al correo. */
+      if (honeypot) {
+        waEnviarRegistro(JSON.stringify({
+          flow:        'whatsapp',
+          nombre:      nombre,
+          telefono:    composeTel('w-telefono'),
+          referencia:  referencia,
+          attribution: window.SP_getAttribution
+            ? window.SP_getAttribution()
+            : { first: null, last: null },
+          sp_website:  '',
+          posible_bot: true
+        }));
+        mostrarExitoEnForm(form, '¡Datos recibidos!', 'Gracias, te contactaremos pronto por WhatsApp.');
+        return;
+      }
+
       /* WhatsApp se abre aqui mismo, dentro del gesto: es lo que el usuario
          pidio y no hay nada que esperar para armar el enlace. Antes se
          reservaba una pestaña en blanco para sortear el bloqueo de popups
@@ -1372,12 +1437,9 @@
       waEnviarRegistro(registro);
 
       /* Ya no hay confirmacion que esperar, asi que el evento se dispara al
-         enviar. La guarda del honeypot se queda: el backend descarta al bot
-         en silencio y sin ella la conversion en Ads contaria bots. */
-      if (!honeypot) {
-        window.dataLayer = window.dataLayer || [];
-        dataLayer.push({ event: 'whatsapp_preregistro' });
-      }
+         enviar. El caso del honeypot ya salio arriba sin evento. */
+      window.dataLayer = window.dataLayer || [];
+      dataLayer.push({ event: 'whatsapp_preregistro' });
 
       mostrarPaso2(enlace);
     });
