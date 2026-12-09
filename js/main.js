@@ -1445,6 +1445,162 @@
     });
   }
 
+  /* ── MENU DE CORREO (ENLACES MAILTO) ───────────────────────── */
+  /* Un mailto no hace nada si el visitante no tiene app de correo
+     configurada, que es lo normal en una PC de oficina con correo web. En
+     vez de abrirlo directo se ofrece un menu: Gmail, Outlook, copiar o la
+     app. Delegado en document para cubrir todos los enlaces de todas las
+     paginas sin marcarlos uno por uno; sin JS el enlace sigue siendo un
+     mailto normal. Un solo menu para todo el sitio, creado al primer uso. */
+  var MAIL_ASUNTO = 'Solicitud de cotización';
+  var mailMenu = null;
+  var mailOrigen = null;
+
+  function mailTrack(opcion) {
+    window.dataLayer = window.dataLayer || [];
+    dataLayer.push(opcion
+      ? { event: 'email_option', email_option: opcion }
+      : { event: 'email_click' });
+  }
+
+  function mailCopiar(texto) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(texto);
+    }
+    /* Respaldo para http o navegadores sin Clipboard API. */
+    return new Promise(function (resolve, reject) {
+      var ta = document.createElement('textarea');
+      ta.value = texto;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { /* no-op */ }
+      ta.remove();
+      if (ok) { resolve(); } else { reject(); }
+    });
+  }
+
+  function mailCrearMenu() {
+    var m = document.createElement('div');
+    m.className = 'mail-menu';
+    m.setAttribute('role', 'menu');
+    m.hidden = true;
+    m.innerHTML =
+      '<a class="mail-menu__item" role="menuitem" data-op="gmail" target="_blank" rel="noopener">Abrir en Gmail</a>' +
+      '<a class="mail-menu__item" role="menuitem" data-op="outlook" target="_blank" rel="noopener">Abrir en Outlook</a>' +
+      '<button type="button" class="mail-menu__item" role="menuitem" data-op="copiar">Copiar correo</button>' +
+      '<a class="mail-menu__item" role="menuitem" data-op="app">Usar mi app de correo</a>';
+    document.body.appendChild(m);
+
+    m.addEventListener('click', function (e) {
+      var item = e.target.closest('.mail-menu__item');
+      if (!item) return;
+      var op = item.getAttribute('data-op');
+      mailTrack(op);
+      if (op === 'copiar') {
+        var label = item.textContent;
+        mailCopiar(m.getAttribute('data-email')).then(function () {
+          item.textContent = '¡Copiado!';
+          item.classList.add('is-ok');
+          setTimeout(function () {
+            item.textContent = label;
+            item.classList.remove('is-ok');
+          }, 2000);
+        }, function () { /* sin portapapeles: el correo sigue a la vista en el enlace */ });
+        return;
+      }
+      /* Gmail, Outlook y app siguen su href; el menu se cierra detras. */
+      mailCerrar(false);
+    });
+    return m;
+  }
+
+  function mailPosicionar() {
+    if (!mailMenu || !mailOrigen) return;
+    var r = mailOrigen.getBoundingClientRect();
+    var mw = mailMenu.offsetWidth;
+    var mh = mailMenu.offsetHeight;
+    var gap = 8;
+    var left = Math.min(Math.max(gap, r.left), window.innerWidth - mw - gap);
+    /* Debajo del enlace; si no cabe (enlaces del footer), encima. */
+    var top = r.bottom + gap;
+    if (top + mh > window.innerHeight - gap && r.top - mh - gap > gap) {
+      top = r.top - mh - gap;
+    }
+    mailMenu.style.left = left + 'px';
+    mailMenu.style.top = top + 'px';
+  }
+
+  function mailAbrir(enlace) {
+    var href = enlace.getAttribute('href');
+    var email = decodeURIComponent(href.slice(7).split('?')[0]);
+    /* La @ sin codificar, como en las URL que documentan Gmail y Outlook. */
+    var to = encodeURIComponent(email).replace('%40', '@');
+    var su = encodeURIComponent(MAIL_ASUNTO);
+    if (!mailMenu) mailMenu = mailCrearMenu();
+    mailMenu.setAttribute('data-email', email);
+    mailMenu.querySelector('[data-op="gmail"]').href =
+      'https://mail.google.com/mail/?view=cm&fs=1&to=' + to + '&su=' + su;
+    mailMenu.querySelector('[data-op="outlook"]').href =
+      'https://outlook.office.com/mail/deeplink/compose?to=' + to + '&subject=' + su;
+    mailMenu.querySelector('[data-op="app"]').href = href;
+
+    mailOrigen = enlace;
+    enlace.setAttribute('aria-expanded', 'true');
+    mailMenu.hidden = false;
+    mailPosicionar();
+    mailMenu.querySelector('.mail-menu__item').focus({ preventScroll: true });
+    mailTrack();
+  }
+
+  function mailCerrar(devolverFoco) {
+    if (!mailMenu || mailMenu.hidden) return;
+    mailMenu.hidden = true;
+    if (mailOrigen) {
+      mailOrigen.setAttribute('aria-expanded', 'false');
+      if (devolverFoco) mailOrigen.focus({ preventScroll: true });
+    }
+    mailOrigen = null;
+  }
+
+  function initMailMenu() {
+    document.querySelectorAll('a[href^="mailto:"]').forEach(function (a) {
+      a.setAttribute('aria-haspopup', 'menu');
+      a.setAttribute('aria-expanded', 'false');
+    });
+
+    document.addEventListener('click', function (e) {
+      var enlace = e.target.closest('a[href^="mailto:"]');
+      /* Los items del menu tambien son enlaces (el de la app es mailto):
+         esos siguen su curso. */
+      if (enlace && !enlace.closest('.mail-menu')) {
+        /* Ctrl/Cmd/Shift-clic: el visitante pidio algo concreto, se respeta. */
+        if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        var mismo = enlace === mailOrigen;
+        mailCerrar(false);
+        if (!mismo) mailAbrir(enlace);
+        return;
+      }
+      if (mailMenu && !mailMenu.hidden && !mailMenu.contains(e.target)) mailCerrar(false);
+    });
+
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && mailMenu && !mailMenu.hidden) {
+        /* Que el Escape no cierre ademas un modal de fondo. */
+        e.stopPropagation();
+        mailCerrar(true);
+      }
+    }, true);
+
+    /* Fixed y anclado al enlace: se recoloca al hacer scroll o cambiar el
+       tamaño, en vez de quedarse flotando en otro sitio. */
+    window.addEventListener('scroll', mailPosicionar, { passive: true });
+    window.addEventListener('resize', mailPosicionar);
+  }
+
   /* ── ACTIVE NAV LINK ───────────────────────────────────────── */
   function initActiveLink() {
     var page = window.location.pathname.split('/').pop() || 'index.html';
@@ -1685,6 +1841,7 @@
     initGallery();
     initActiveLink();
     initAdsNav();
+    initMailMenu();
   });
 
 })();

@@ -349,21 +349,20 @@ p  { color: var(--text-2); line-height: 1.75; }
   font-style: normal;
   color: var(--g-400);
 }
-.hero__lead {
-  font-size: clamp(1.1rem, 1.8vw, 1.5rem);
-  font-weight: 500;
-  color: var(--text-1);
-  max-width: 620px;
-  margin-bottom: 1.5rem;
-  margin-top: -0.4rem;
-  line-height: 1.4;
-}
-.hero__sub {
-  font-size: clamp(1rem, 1.4vw, 1.15rem);
-  color: var(--text-2);
-  max-width: 560px;
-  margin-bottom: 2.5rem;
+/* Subtitulo y parrafo en un solo bloque: el recuadro le da contraste propio
+   sobre el video sin tener que oscurecer todo el hero. */
+.hero__intro {
+  font-size: clamp(1.05rem, 1.4vw, 1.2rem);
   line-height: 1.8;
+  color: #fff;
+  max-width: 560px;
+  margin-bottom: 2rem;
+  padding: 20px 24px;
+  background: rgba(6,8,9,0.55);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  border: 1px solid rgba(255,255,255,0.08);
+  border-radius: 12px;
 }
 .hero__actions { display: flex; gap: 1rem; flex-wrap: wrap; }
 
@@ -403,39 +402,13 @@ p  { color: var(--text-2); line-height: 1.75; }
      al pliegue sin tocar tamaños de letra ni interlineado. Sin acotar a la
      version normal: la variante #ads tambien rozaba el pliegue aqui, y es
      el unico ajuste de los de este bloque que le conviene. */
-  .hero__sub { margin-bottom: 1.5rem; }
+  .hero__intro { margin-bottom: 1.5rem; }
   :root:not(.v-ads) .hero__actions .btn-lg {
     padding-top: 0.8rem;
     padding-bottom: 0.8rem;
     width: 100%;
     justify-content: center;
   }
-}
-.hero__scroll {
-  position: absolute;
-  bottom: 2.5rem; left: 50%;
-  transform: translateX(-50%);
-  z-index: 2;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.5rem;
-}
-.hero__scroll-text {
-  font-size: 0.65rem;
-  letter-spacing: 0.15em;
-  text-transform: uppercase;
-  color: var(--text-3);
-}
-.hero__scroll-line {
-  width: 1px; height: 42px;
-  background: linear-gradient(to bottom, var(--g-600), transparent);
-  animation: scrollPulse 2s ease-in-out infinite;
-}
-@keyframes scrollPulse {
-  0%   { transform: scaleY(0); transform-origin: top; opacity: 0; }
-  40%  { opacity: 1; }
-  100% { transform: scaleY(1); transform-origin: top; opacity: 0; }
 }
 
 /* Hero fade-in animation */
@@ -1164,6 +1137,49 @@ body.has-modal { overflow: hidden; }
 /* Con un modal abierto sobra: es el que abre este mismo boton. */
 body.has-modal .wa-fab { display: none; }
 
+/* ── MENU DE CORREO (ENLACES MAILTO) ────────────────────────── */
+/* Lo crea main.js al primer clic en un mailto. Fixed y colocado por JS
+   junto al enlace. z-index por encima del nav (300) y de los modales. */
+.mail-menu {
+  position: fixed;
+  z-index: 400;
+  min-width: 220px;
+  max-width: calc(100vw - 16px);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--bg-2);
+  border: 1px solid var(--border-g);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+.mail-menu[hidden] { display: none; }
+.mail-menu__item {
+  display: flex;
+  align-items: center;
+  /* 44px: objetivo tactil minimo para que sea comodo en movil. */
+  min-height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  font-size: 0.95rem;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background var(--t), color var(--t);
+}
+.mail-menu__item:hover,
+.mail-menu__item:focus-visible {
+  background: rgba(22, 163, 74, 0.16);
+  color: var(--g-400);
+  outline: none;
+}
+.mail-menu__item.is-ok { color: var(--g-400); }
+
 /* ── FOOTER ─────────────────────────────────────────────────── */
 .footer {
   background: var(--bg-0);
@@ -1559,8 +1575,6 @@ article.legal-body a:not(.btn):hover { color: var(--g-300); text-decoration-thic
   /* Botones del hero: apilados y ancho completo */
   .hero__actions          { flex-direction: column; }
   .hero__actions .btn     { justify-content: center; width: 100%; }
-  /* Oculta el indicador "Scroll" en móvil: se superponía a los botones del hero */
-  .hero__scroll           { display: none; }
   .form-row               { grid-template-columns: 1fr; }
   .stat                   { border-right: none; border-bottom: 1px solid var(--border); }
   .stat:last-child        { border-bottom: none; }
@@ -1586,9 +1600,10 @@ article.legal-body a:not(.btn):hover { color: var(--g-300); text-decoration-thic
   .calc-breakdown  { grid-template-columns: 1fr; }
   /* Hero: refuerza el contraste para que el texto sea legible sobre el video/partículas */
   .hero video { opacity: 0.35; }
-  .hero h1,
-  .hero__lead,
-  .hero__sub      { text-shadow: 0 2px 14px rgba(0,0,0,0.6); }
+  .hero h1        { text-shadow: 0 2px 14px rgba(0,0,0,0.6); }
+  /* Dentro del recuadro la sombra sobra: el fondo ya da el contraste y el
+     halo de 14px solo empasta las letras. */
+  .hero__intro    { padding: 16px 18px; }
   /* Galería conveyor: imágenes de 160px de alto, sin desbordar */
   .marquee        { height: 160px; }
   .mq-item        { height: 160px; }
